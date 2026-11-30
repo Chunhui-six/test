@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 
 load_dotenv()  # 从项目根目录 .env 载入配置
 
-# 配置：密钥只从环境变量读取（写在 .env 里），代码中不出现
+
 API_KEY = os.getenv("OPENAI_API_KEY")
 if not API_KEY:
     raise SystemExit("未设置 OPENAI_API_KEY：请把项目根目录下 .env.example 复制为 .env 并填入密钥")
