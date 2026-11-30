@@ -19,7 +19,7 @@ from langchain_openai import ChatOpenAI
 
 from dotenv import load_dotenv
 
-load_dotenv()  # 从项目根目录 .env 载入配置
+load_dotenv()  
 
 
 API_KEY = os.getenv("OPENAI_API_KEY")
