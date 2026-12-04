@@ -2,7 +2,7 @@
 
 import os
 from langchain_core.tools import tool
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, AIMessage
 from langchain_ollama import ChatOllama
 from langgraph.graph import StateGraph, START, END
 from typing import TypedDict, Annotated
@@ -156,7 +156,7 @@ def node_main2(state: MainState) -> MainState:
     return {"messages": [], "results": ["无法获取天气信息"]}
 
 def node_subject_handler(state: MainState) -> MainState:
-    """主图中的科目处理节点 - 调用预编译的子图"""
+    """主图中的科目处理节点 - 调用预编译的子图，结果写回消息后返回主图"""
     user_question = state["messages"][-1].content if state["messages"] else ""
     subject_state = {
         "subject": "",
@@ -165,7 +165,19 @@ def node_subject_handler(state: MainState) -> MainState:
         "identified_subjects": []
     }
     result = compiled_subject_graph.invoke(subject_state)
-    return {"results": [result.get("answer", "")]}
+    answer = result.get("answer", "")
+    return {"messages": [AIMessage(content=answer)], "results": [answer]}
+
+
+def main_condition_edge(state: MainState) -> str:
+    """主图条件边：工具调用走 node_main2，用户提问作业走 node_subject，其余结束"""
+    last_msg = state["messages"][-1]
+    if getattr(last_msg, "tool_calls", None):
+        return "node_main2"
+    # 只有最新的用户消息才触发科目识别，避免子图结果回灌后再次进入 node_subject
+    if isinstance(last_msg, HumanMessage) and any(sub in last_msg.content for sub in agent_lst):
+        return "node_subject"
+    return END
 
 def main_graph_mode():
     with PyMySQLSaver.from_conn_string(MYSQL_CONN_MAIN) as main_checkpointer:
@@ -178,11 +190,12 @@ def main_graph_mode():
         main_graph.add_edge(START, "node_main1")
         main_graph.add_conditional_edges(
             "node_main1",
-            lambda s: "node_main2" if (hasattr(s["messages"][-1], 'tool_calls') and s["messages"][-1].tool_calls) else ("node_subject" if any(sub in s["messages"][-1].content for sub in agent_lst) else END),
+            main_condition_edge,
             ["node_main2", "node_subject", END]
         )
         main_graph.add_edge("node_main2", END)
-        main_graph.add_edge("node_subject", END)
+        # 子图结果拿到后回到主图，由主节点继续处理，不直接结束
+        main_graph.add_edge("node_subject", "node_main1")
 
         return main_graph.compile(checkpointer=main_checkpointer)
 
