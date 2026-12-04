@@ -112,9 +112,10 @@ def make_subject_answer_node(subject_name: str):
     """生成某个科目的回答节点，调用前打印日志方便观察"""
     def node(state: SubjectState) -> SubjectState:
         print(f"[{subject_name}] 开始调用 {subject_name} Agent 生成作业和答案...", flush=True)
+        # chain 是 prompt | model，invoke 直接返回 AIMessage
         answer = chain_dict[SUBJECT_CHAIN_INDEX[subject_name]].invoke(
             [('human', state['question'])]
-        )[0].content
+        ).content
         print(f"[{subject_name}] 生成完成", flush=True)
         return {"answers": [f"【{subject_name}作业】\n{answer}"]}
     return node
