@@ -9,6 +9,7 @@ from typing import TypedDict, Annotated
 from operator import add
 from langgraph.graph.message import add_messages, AnyMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.mysql.pymysql import PyMySQLSaver
 import pymysql
 
@@ -54,7 +55,8 @@ class SubjectState(TypedDict):
     subject: str
     question: str
     answer: str
-    identified_subjects: Annotated[list[str], add]
+    # 不用 add 归约器：子图按对话 thread 持久化，add 会让历次科目累积，导致路由到旧科目
+    identified_subjects: list[str]
 
 class MainState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
@@ -170,7 +172,7 @@ def node_main2(state: MainState) -> MainState:
         contents.append(result.content)
     return {"messages": tool_messages, "results": contents}
 
-def node_subject_handler(state: MainState) -> MainState:
+def node_subject_handler(state: MainState, config: RunnableConfig) -> MainState:
     """主图中的科目处理节点 - 调用预编译的子图，结果写回消息后返回主图"""
     user_question = state["messages"][-1].content if state["messages"] else ""
     subject_state = {
@@ -179,7 +181,10 @@ def node_subject_handler(state: MainState) -> MainState:
         "answer": "",
         "identified_subjects": []
     }
-    result = compiled_subject_graph.invoke(subject_state)
+    # 子图自带 checkpointer，手动调用时 config 不会自动透传，必须显式传 thread_id
+    main_thread_id = config.get("configurable", {}).get("thread_id", "default")
+    sub_config = {"configurable": {"thread_id": f"{main_thread_id}:subject"}}
+    result = compiled_subject_graph.invoke(subject_state, config=sub_config)
     answer = result.get("answer", "")
     return {"messages": [AIMessage(content=answer)], "results": [answer]}
 
