@@ -2,7 +2,7 @@
 
 import os
 from langchain_core.tools import tool
-from langchain_core.messages import HumanMessage, AIMessage
+from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
 from langchain_ollama import ChatOllama
 from langgraph.graph import StateGraph, START, END
 from typing import TypedDict, Annotated
@@ -149,11 +149,26 @@ def node_main1(state: MainState) -> MainState:
     return {"messages": [response], "identified_subjects": []}
 
 def node_main2(state: MainState) -> MainState:
+    """执行工具调用，结果写回消息后返回主图，由主节点生成最终回复"""
     last_msg = state["messages"][-1]
-    if last_msg.tool_calls:
-        result = get_weather.invoke(last_msg.tool_calls[0]["args"])
-        return {"messages": [result], "results": [result]}
-    return {"messages": [], "results": ["无法获取天气信息"]}
+    tool_calls = getattr(last_msg, "tool_calls", None)
+    if not tool_calls:
+        return {"messages": [], "results": ["无法获取天气信息"]}
+
+    tool_messages = []
+    contents = []
+    for tool_call in tool_calls:
+        if tool_call["name"] == "get_weather":
+            # 传入完整 ToolCall，返回带 tool_call_id 的 ToolMessage
+            result = get_weather.invoke(tool_call)
+        else:
+            result = ToolMessage(
+                content=f"未知工具: {tool_call['name']}",
+                tool_call_id=tool_call["id"]
+            )
+        tool_messages.append(result)
+        contents.append(result.content)
+    return {"messages": tool_messages, "results": contents}
 
 def node_subject_handler(state: MainState) -> MainState:
     """主图中的科目处理节点 - 调用预编译的子图，结果写回消息后返回主图"""
@@ -193,7 +208,8 @@ def main_graph_mode():
             main_condition_edge,
             ["node_main2", "node_subject", END]
         )
-        main_graph.add_edge("node_main2", END)
+        # 工具结果拿到后同样回到主图，不直接结束
+        main_graph.add_edge("node_main2", "node_main1")
         # 子图结果拿到后回到主图，由主节点继续处理，不直接结束
         main_graph.add_edge("node_subject", "node_main1")
 
@@ -236,12 +252,12 @@ def start_chat():
                 {"messages": [HumanMessage(content=user_input)], "city": "北京", "results": [], "identified_subjects": []},
                 config=config
             )
-            if result.get("results"):
+            # 主图返回后最后一条消息才是最终回复
+            last_msg = result["messages"][-1] if result["messages"] else None
+            if isinstance(last_msg, AIMessage) and last_msg.content:
+                print(f"\n助手: {last_msg.content}")
+            elif result.get("results"):
                 print(f"\n助手:\n{chr(10).join(result['results'])}")
-            else:
-                last_msg = result["messages"][-1] if result["messages"] else None
-                if last_msg:
-                    print(f"\n助手: {last_msg.content}")
         except Exception as e:
             print(f"发生错误: {e}")
             import traceback
