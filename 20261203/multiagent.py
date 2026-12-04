@@ -25,10 +25,7 @@ model = ChatOllama(
 
 agent_lst = ['语文', '数学', '英语', '物理']
 MYSQL_CONN_SUBJECT = {
-    '语文': "mysql://root:da123456@127.0.0.1:13306/langgraph_chinese",
-    '数学': "mysql://root:da123456@127.0.0.1:13306/langgraph_math",
-    '英语': "mysql://root:da123456@127.0.0.1:13306/langgraph_english",
-    '物理': "mysql://root:da123456@127.0.0.1:13306/langgraph_physics"
+    '语文': "mysql://root:da123456@127.0.0.1:13306/langgraph_chinese"
 }
 
 def create_databases():
@@ -36,7 +33,7 @@ def create_databases():
     conn = pymysql.connect(host='127.0.0.1', port=13306, user='root', password='da123456')
     try:
         with conn.cursor() as cursor:
-            for db_name in ['langgraph_main', 'langgraph_chinese', 'langgraph_math', 'langgraph_english', 'langgraph_physics']:
+            for db_name in ['langgraph_main', 'langgraph_chinese']:
                 cursor.execute(f"CREATE DATABASE IF NOT EXISTS {db_name}")
                 print(f"数据库 {db_name} 已就绪")
         conn.commit()
@@ -57,6 +54,7 @@ class SubjectState(TypedDict):
     subject: str
     question: str
     answer: str
+    identified_subjects: Annotated[list[str], add]
 
 class MainState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
@@ -64,59 +62,74 @@ class MainState(TypedDict):
     results: Annotated[list[str], add]
     identified_subjects: Annotated[list[str], add]
 
-def node_math(state: MainState) -> MainState:
-    with PyMySQLSaver.from_conn_string(MYSQL_CONN_SUBJECT['数学']) as checkpointer:
-        checkpointer.setup()
-        math_graph = StateGraph(SubjectState)
-        math_graph.add_node("do_math", lambda s: {"answer": f"【数学作业】\n{chain_dict[1].invoke([('human', s['question'])])[0].content}"})
-        math_graph.add_edge(START, "do_math")
-        math_graph.add_edge("do_math", END)
-        subject_state = {"subject": "数学", "question": state["messages"][-1].content, "answer": ""}
-        result = math_graph.compile(checkpointer=checkpointer).invoke(subject_state)
-        return {"results": [result.get("answer", "")]}
-
-def node_chinese(state: MainState) -> MainState:
-    with PyMySQLSaver.from_conn_string(MYSQL_CONN_SUBJECT['语文']) as checkpointer:
-        checkpointer.setup()
-        chinese_graph = StateGraph(SubjectState)
-        chinese_graph.add_node("do_chinese", lambda s: {"answer": f"【语文作业】\n{chain_dict[0].invoke([('human', s['question'])])[0].content}"})
-        chinese_graph.add_edge(START, "do_chinese")
-        chinese_graph.add_edge("do_chinese", END)
-        subject_state = {"subject": "语文", "question": state["messages"][-1].content, "answer": ""}
-        result = chinese_graph.compile(checkpointer=checkpointer).invoke(subject_state)
-        return {"results": [result.get("answer", "")]}
-
-def node_english(state: MainState) -> MainState:
-    with PyMySQLSaver.from_conn_string(MYSQL_CONN_SUBJECT['英语']) as checkpointer:
-        checkpointer.setup()
-        english_graph = StateGraph(SubjectState)
-        english_graph.add_node("do_english", lambda s: {"answer": f"【英语作业】\n{chain_dict[2].invoke([('human', s['question'])])[0].content}"})
-        english_graph.add_edge(START, "do_english")
-        english_graph.add_edge("do_english", END)
-        subject_state = {"subject": "英语", "question": state["messages"][-1].content, "answer": ""}
-        result = english_graph.compile(checkpointer=checkpointer).invoke(subject_state)
-        return {"results": [result.get("answer", "")]}
-
-def node_physics(state: MainState) -> MainState:
-    with PyMySQLSaver.from_conn_string(MYSQL_CONN_SUBJECT['物理']) as checkpointer:
-        checkpointer.setup()
-        physics_graph = StateGraph(SubjectState)
-        physics_graph.add_node("do_physics", lambda s: {"answer": f"【物理作业】\n{chain_dict[3].invoke([('human', s['question'])])[0].content}"})
-        physics_graph.add_edge(START, "do_physics")
-        physics_graph.add_edge("do_physics", END)
-        subject_state = {"subject": "物理", "question": state["messages"][-1].content, "answer": ""}
-        result = physics_graph.compile(checkpointer=checkpointer).invoke(subject_state)
-        return {"results": [result.get("answer", "")]}
-
-def condition_edge(state: MainState) -> str:
-    subjects = state.get("identified_subjects", [])
-    if not subjects:
-        return END
+def subject_condition_edge(state: SubjectState) -> str:
+    identified_subjects = state.get("identified_subjects", [])
+    if not identified_subjects:
+        return "no_subject"
+    
+    # 只处理第一个识别的科目
     subject_map = {"数学": "node_math", "语文": "node_chinese", "英语": "node_english", "物理": "node_physics"}
-    for subject in subjects:
+    for subject in identified_subjects:
         if subject in subject_map:
             return subject_map[subject]
-    return END
+    return "no_subject"
+
+def create_subject_subgraph():
+    """创建科目子图 - 包含识别和回答，统一使用一个数据库"""
+    with PyMySQLSaver.from_conn_string(MYSQL_CONN_SUBJECT['语文']) as checkpointer:
+        checkpointer.setup()
+        subject_graph = StateGraph(SubjectState)
+        
+        # 节点1：识别科目
+        subject_graph.add_node("node_identify", lambda s: {
+            "identified_subjects": node_identify_subjects_logic(s.get("question", ""))
+        })
+        
+        # 节点2-5：各科目回答节点（复用之前的逻辑）
+        subject_graph.add_node("node_math", lambda s: {
+            "answer": f"【数学作业】\n{chain_dict[1].invoke([('human', s['question'])])[0].content}"
+        })
+        subject_graph.add_node("node_chinese", lambda s: {
+            "answer": f"【语文作业】\n{chain_dict[0].invoke([('human', s['question'])])[0].content}"
+        })
+        subject_graph.add_node("node_english", lambda s: {
+            "answer": f"【英语作业】\n{chain_dict[2].invoke([('human', s['question'])])[0].content}"
+        })
+        subject_graph.add_node("node_physics", lambda s: {
+            "answer": f"【物理作业】\n{chain_dict[3].invoke([('human', s['question'])])[0].content}"
+        })
+        subject_graph.add_node("no_subject", lambda s: {
+            "answer": "无法识别有效的科目"
+        })
+        
+        # 边
+        subject_graph.add_edge(START, "node_identify")
+        subject_graph.add_conditional_edges(
+            "node_identify",
+            subject_condition_edge,
+            ["node_math", "node_chinese", "node_english", "node_physics", "no_subject"]
+        )
+        subject_graph.add_edge("node_math", END)
+        subject_graph.add_edge("node_chinese", END)
+        subject_graph.add_edge("node_english", END)
+        subject_graph.add_edge("node_physics", END)
+        subject_graph.add_edge("no_subject", END)
+        
+        return subject_graph.compile(checkpointer=checkpointer)
+
+# 预编译子图
+compiled_subject_graph = create_subject_subgraph()
+
+def node_identify_subjects_logic(question: str) -> list:
+    """科目识别的逻辑"""
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", f"你是科目识别助手。可选科目: {', '.join(agent_lst)}。根据问题返回需要的科目名称，用逗号分隔。无法确定返回'无法识别'。"),
+        ("human", "用户问题: {question}")
+    ])
+    response = model.invoke(prompt.format_messages(question=question))
+    identified = response.content.strip()
+    subjects = [s for s in agent_lst if s in identified]
+    return subjects
 
 @tool
 def get_weather(city: str) -> str:
@@ -142,16 +155,17 @@ def node_main2(state: MainState) -> MainState:
         return {"messages": [result], "results": [result]}
     return {"messages": [], "results": ["无法获取天气信息"]}
 
-def node_identify_subjects(state: MainState) -> MainState:
+def node_subject_handler(state: MainState) -> MainState:
+    """主图中的科目处理节点 - 调用预编译的子图"""
     user_question = state["messages"][-1].content if state["messages"] else ""
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", f"你是科目识别助手。可选科目: {', '.join(agent_lst)}。根据问题返回需要的科目名称，用逗号分隔。无法确定返回'无法识别'。"),
-        ("human", "用户问题: {question}")
-    ])
-    response = model.invoke(prompt.format_messages(question=user_question))
-    identified = response.content.strip()
-    subjects = [s for s in agent_lst if s in identified]
-    return {"identified_subjects": subjects}
+    subject_state = {
+        "subject": "",
+        "question": user_question,
+        "answer": "",
+        "identified_subjects": []
+    }
+    result = compiled_subject_graph.invoke(subject_state)
+    return {"results": [result.get("answer", "")]}
 
 def main_graph_mode():
     with PyMySQLSaver.from_conn_string(MYSQL_CONN_MAIN) as main_checkpointer:
@@ -159,24 +173,16 @@ def main_graph_mode():
         main_graph = StateGraph(MainState)
         main_graph.add_node("node_main1", node_main1)
         main_graph.add_node("node_main2", node_main2)
-        main_graph.add_node("node_identify", node_identify_subjects)
-        main_graph.add_node("node_math", node_math)
-        main_graph.add_node("node_chinese", node_chinese)
-        main_graph.add_node("node_english", node_english)
-        main_graph.add_node("node_physics", node_physics)
+        main_graph.add_node("node_subject", node_subject_handler)
 
         main_graph.add_edge(START, "node_main1")
         main_graph.add_conditional_edges(
             "node_main1",
-            lambda s: "node_main2" if (hasattr(s["messages"][-1], 'tool_calls') and s["messages"][-1].tool_calls) else ("node_identify" if any(sub in s["messages"][-1].content for sub in agent_lst) else END),
-            ["node_main2", "node_identify", END]
+            lambda s: "node_main2" if (hasattr(s["messages"][-1], 'tool_calls') and s["messages"][-1].tool_calls) else ("node_subject" if any(sub in s["messages"][-1].content for sub in agent_lst) else END),
+            ["node_main2", "node_subject", END]
         )
         main_graph.add_edge("node_main2", END)
-        main_graph.add_conditional_edges("node_identify", condition_edge, ["node_math", "node_chinese", "node_english", "node_physics", END])
-        main_graph.add_edge("node_math", "node_identify")
-        main_graph.add_edge("node_chinese", "node_identify")
-        main_graph.add_edge("node_english", "node_identify")
-        main_graph.add_edge("node_physics", "node_identify")
+        main_graph.add_edge("node_subject", END)
 
         return main_graph.compile(checkpointer=main_checkpointer)
 
@@ -200,9 +206,7 @@ def start_chat():
     print("=" * 50)
     print("多Agent协同对话系统已启动")
     print("  - 主图记忆: langgraph_main 数据库")
-    print("  - 科目记忆:")
-    for subject, conn in MYSQL_CONN_SUBJECT.items():
-        print(f"    - {subject}: {conn.split('/')[-1]}")
+    print("  - 科目子图记忆: langgraph_chinese 数据库")
     print("  - 输入 '退出' 结束对话")
     print("=" * 50)
     
