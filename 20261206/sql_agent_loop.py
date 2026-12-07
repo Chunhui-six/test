@@ -3,7 +3,6 @@ LangGraph + MySQL Text-to-SQL Agent。
 按参考图补齐 7 个业务节点：意图 -> Schema -> 生成 -> 校验 -> 执行 -> 结果校验 -> 回答。
 """
 
-import os
 import re
 import sys
 from typing import TypedDict
@@ -11,19 +10,20 @@ from typing import TypedDict
 import sqlglot
 from langchain_community.utilities import SQLDatabase
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
+from langchain_ollama import ChatOllama
 from langgraph.graph import END, START, StateGraph
 from sqlglot import exp
 
 DB_URI = "mysql+pymysql://root:da123456@192.168.1.105:13307/test_dify"
 
-llm = ChatOpenAI(
-    model_name="qwen3.6-flash",
-    api_key=os.getenv("QWEN_API_KEY", "not-set"),
-    base_url="https://llm-0vksjtr7rk6p888v.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
-    extra_body={"enable_thinking": False},
+llm = ChatOllama(
+    model="qwen3.5:9b",
+    base_url="http://127.0.0.1:11434",
+    temperature=0.5,
+    reasoning=False,
+    num_predict=512,
+    keep_alive="30m"
 )
-
 
 class State(TypedDict):
     question: str
@@ -223,9 +223,6 @@ if __name__ == "__main__":
     if "--graph" in sys.argv:
         print(app.get_graph().draw_mermaid())
         raise SystemExit
-
-    if not os.getenv("QWEN_API_KEY"):
-        raise SystemExit("请先设置环境变量 QWEN_API_KEY")
 
     question = " ".join(arg for arg in sys.argv[1:] if arg != "--graph").strip()
     if not question:
